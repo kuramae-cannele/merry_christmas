@@ -481,6 +481,12 @@
   let currentCardData = null;
   let confirmResolver = null;
 
+  // Square 결제 완료 검증용 시크릿 키
+  const PAID_KEYS = {
+    cannele: 'c500_xmas26',
+    set: 's1000_xmas26'
+  };
+
   function encodeData(dataObj) {
     const jsonStr = JSON.stringify(dataObj);
     return LZString.compressToEncodedURIComponent(jsonStr);
@@ -527,29 +533,87 @@
     }
   }
 
-  window.addEventListener('DOMContentLoaded', () => {
+  // 작성 중인 내용 복원 함수
+  function restoreDraft(draft) {
+    if (!draft) return;
+    document.getElementById('toName').value = draft.t || '';
+    document.getElementById('fromName').value = draft.f || '';
+    const msgEl = document.getElementById('message');
+    msgEl.value = draft.m || '';
+    updateCharCount(msgEl);
+    document.getElementById('pin').value = draft.p || '';
+    document.getElementById('giftOption').value = draft.g || 'free';
+  }
+
+  function handlePageInit() {
     const urlParams = new URLSearchParams(window.location.search);
     
+    // 1. 수신 모드 확인 (?d= 또는 ?data=)
     const rawData = urlParams.get('d') || urlParams.get('data');
     if (rawData) {
       setupReceiverMode(rawData);
       return;
     }
 
-    const pendingData = localStorage.getItem('pending_xmas_card');
-    if (pendingData) {
-      generatedShareUrl = pendingData;
-      localStorage.removeItem('pending_xmas_card');
+    // 2. 결제 검증 및 임시 저장 데이터 확인
+    const paidParam = urlParams.get('paid');
+    const draftStr = localStorage.getItem('pending_xmas_draft');
 
-      const container = document.getElementById('envelopeContainer');
-      container.classList.add('sealed');
-      document.getElementById('resultOverlay').classList.add('show');
-      return;
+    if (draftStr) {
+      let draft = null;
+      try { draft = JSON.parse(draftStr); } catch(e) {}
+
+      // Square에서 설정한 정확한 결제 완료 파라미터를 달고 돌아온 경우에만 봉인 완료 처리
+      if (draft && paidParam && PAID_KEYS[draft.g] === paidParam) {
+        const payload = encodeData([draft.t, draft.f, draft.m, draft.p, draft.g]);
+        const baseUrl = window.location.origin + window.location.pathname;
+        generatedShareUrl = `${baseUrl}?d=${payload}`;
+
+        // 임시 데이터 삭제 및 주소창의 ?paid=... 파라미터 정리
+        localStorage.removeItem('pending_xmas_draft');
+        window.history.replaceState({}, document.title, baseUrl);
+
+        const container = document.getElementById('envelopeContainer');
+        container.classList.remove('open');
+        container.classList.add('sealed');
+        document.getElementById('resultOverlay').classList.add('show');
+        return;
+      } else {
+        // 결제하지 않고 뒤로 가기(취소)로 돌아온 경우: 작성 화면을 즉시 열고 입력 내용 복원
+        localStorage.removeItem('pending_xmas_draft');
+        if (paidParam) {
+          window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
+        }
+        restoreDraft(draft);
+        document.getElementById('envelopeContainer').classList.add('open');
+        showCustomAlert('決済が完了していないため、作成画面に戻りました。\n内容をご確認のうえ、再度お試しください。');
+        return;
+      }
     }
 
+    // 3. 일반 첫 방문 시 3초 후 봉투 오픈
     setTimeout(() => {
       document.getElementById('envelopeContainer').classList.add('open');
     }, 3000);
+  }
+
+  window.addEventListener('DOMContentLoaded', handlePageInit);
+
+  // 모바일 Safari/Chrome 뒤로 가기(bfcache) 복원 시에도 결제 미완료 차단
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      const urlParams = new URLSearchParams(window.location.search);
+      const paidParam = urlParams.get('paid');
+      const draftStr = localStorage.getItem('pending_xmas_draft');
+      if (draftStr && !paidParam) {
+        let draft = null;
+        try { draft = JSON.parse(draftStr); } catch(e) {}
+        localStorage.removeItem('pending_xmas_draft');
+        restoreDraft(draft);
+        document.getElementById('envelopeContainer').classList.add('open');
+        showCustomAlert('決済が完了していないため、作成画面に戻りました。');
+      }
+    }
   });
 
   function updateCharCount(textarea) {
@@ -587,22 +651,22 @@
     const pin = document.getElementById('pin').value;
     const gift = document.getElementById('giftOption').value;
 
-    const payload = encodeData([toName, fromName, msg, pin, gift]);
-    const baseUrl = window.location.origin + window.location.pathname;
-    generatedShareUrl = `${baseUrl}?d=${payload}`;
-
-    // 1. 카눌레 단품 (500엔) 결제 이동
+    // 유료 티켓 선택 시 작성 데이터만 임시 저장 후 Square 결제창 이동 (완료 URL은 생성하지 않음)
     if (gift === 'cannele') {
-      localStorage.setItem('pending_xmas_card', generatedShareUrl);
+      localStorage.setItem('pending_xmas_draft', JSON.stringify({ t: toName, f: fromName, m: msg, p: pin, g: gift }));
       window.location.href = 'https://square.link/u/4U1MkTXp';
       return;
     } 
-    // 2. 카눌레 & 홍차 세트 (1,000엔) 결제 이동
     else if (gift === 'set') {
-      localStorage.setItem('pending_xmas_card', generatedShareUrl);
+      localStorage.setItem('pending_xmas_draft', JSON.stringify({ t: toName, f: fromName, m: msg, p: pin, g: gift }));
       window.location.href = 'https://square.link/u/WzktnShX';
       return;
     }
+
+    // 무료 카드(0엔)는 즉시 봉인 및 공유 URL 생성
+    const payload = encodeData([toName, fromName, msg, pin, gift]);
+    const baseUrl = window.location.origin + window.location.pathname;
+    generatedShareUrl = `${baseUrl}?d=${payload}`;
 
     const container = document.getElementById('envelopeContainer');
     container.classList.remove('open');
