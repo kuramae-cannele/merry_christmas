@@ -485,7 +485,16 @@
 <script>
   let generatedShareUrl = '';
   let currentCardData = null;
+  let currentCardType = 'free';
   let confirmResolver = null;
+
+  // GA4 맞춤 이벤트 전송 헬퍼
+  function trackEvent(eventName, params = {}) {
+    window.dataLayer = window.dataLayer || [];
+    if (typeof gtag === 'function') {
+      gtag('event', eventName, params);
+    }
+  }
 
   // Square 결제 완료 검증용 시크릿 키
   const PAID_KEYS = {
@@ -575,6 +584,9 @@
         const baseUrl = window.location.origin + window.location.pathname;
         generatedShareUrl = `${baseUrl}?d=${payload}`;
 
+        // [지표] 유료 티켓 결제 완료 및 편지 봉인 성공
+        trackEvent('card_created', { card_type: draft.g, payment_status: 'paid' });
+
         // 임시 데이터 삭제 및 주소창의 ?paid=... 파라미터 정리
         localStorage.removeItem('pending_xmas_draft');
         window.history.replaceState({}, document.title, baseUrl);
@@ -586,6 +598,8 @@
         return;
       } else {
         // 결제하지 않고 뒤로 가기(취소)로 돌아온 경우: 작성 화면을 즉시 열고 입력 내용 복원
+        trackEvent('payment_cancelled', { card_type: draft ? draft.g : 'unknown' });
+
         localStorage.removeItem('pending_xmas_draft');
         if (paidParam) {
           window.history.replaceState({}, document.title, window.location.origin + window.location.pathname);
@@ -637,6 +651,9 @@
     if (!msg) { showCustomAlert('メッセージを入力してください。'); return; }
     if (!pin || pin.length < 4) { showCustomAlert('暗証番号4桁を入力してください。'); return; }
 
+    // [지표] 편지 작성 후 프리뷰 열기
+    trackEvent('card_preview', { card_type: giftSelect.value });
+
     document.getElementById('prevTo').innerText = toName || 'お名前なし';
     document.getElementById('prevFrom').innerText = fromName || 'お名前なし';
     document.getElementById('prevMsg').innerText = msg;
@@ -659,17 +676,21 @@
 
     // 유료 티켓 선택 시 작성 데이터만 임시 저장 후 Square 결제창 이동 (완료 URL은 생성하지 않음)
     if (gift === 'cannele') {
+      trackEvent('card_checkout_start', { card_type: 'cannele', value: 500, currency: 'JPY' });
       localStorage.setItem('pending_xmas_draft', JSON.stringify({ t: toName, f: fromName, m: msg, p: pin, g: gift }));
       window.location.href = 'https://square.link/u/4U1MkTXp';
       return;
     } 
     else if (gift === 'set') {
+      trackEvent('card_checkout_start', { card_type: 'set', value: 1000, currency: 'JPY' });
       localStorage.setItem('pending_xmas_draft', JSON.stringify({ t: toName, f: fromName, m: msg, p: pin, g: gift }));
       window.location.href = 'https://square.link/u/WzktnShX';
       return;
     }
 
     // 무료 카드(0엔)는 즉시 봉인 및 공유 URL 생성
+    trackEvent('card_created', { card_type: 'free', payment_status: 'free' });
+
     const payload = encodeData([toName, fromName, msg, pin, gift]);
     const baseUrl = window.location.origin + window.location.pathname;
     generatedShareUrl = `${baseUrl}?d=${payload}`;
@@ -686,6 +707,9 @@
   function copyShareLink() {
     if (!generatedShareUrl) generatedShareUrl = window.location.href;
     
+    // [지표] LINE 공유 링크 복사 클릭
+    trackEvent('card_share');
+
     navigator.clipboard.writeText(generatedShareUrl).then(() => {
       showCustomAlert('LINE共有用リンクがコピーされました！\n相手にURLと設定した暗証番号を一緒に送信してください。');
     }).catch(() => {
@@ -706,6 +730,11 @@
       const data = Array.isArray(raw) 
         ? { t: raw[0], f: raw[1], m: raw[2], p: raw[3], g: raw[4] }
         : raw;
+
+      currentCardType = data.g || 'free';
+
+      // [지표] 수신자가 편지 링크로 접속
+      trackEvent('card_link_open', { card_type: currentCardType });
 
       document.getElementById('senderLetter').style.display = 'none';
       const recLetter = document.getElementById('receiverLetter');
@@ -738,6 +767,9 @@
           showCustomAlert('本チケットの有効期限は終了いたしました。\n(有効期限: 12月24日〜1月31日)');
           return;
         }
+
+        // [지표] 수신자가 비밀번호 입력 후 편지 개봉 완료
+        trackEvent('card_unlock', { card_type: currentCardType });
 
         document.getElementById('lockSection').style.display = 'none';
         const contentSec = document.getElementById('contentSection');
@@ -778,6 +810,9 @@
     const isConfirmed = await showCustomConfirm('【店舗スタッフ確認】\nこのチケットを使用済みにしますか？\n（※一度使用済みにすると元に戻せません）');
     
     if (isConfirmed) {
+      // [지표] 매장 직원의 티켓 사용 처리 완료
+      trackEvent('ticket_redeem', { card_type: currentCardType });
+
       const now = new Date();
       const timeStr = `${now.getMonth()+1}/${now.getDate()} ${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
       
